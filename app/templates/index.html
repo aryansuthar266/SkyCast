@@ -1,0 +1,170 @@
+<!-- Main Jinja2 HTML template for the SkyCast weather dashboard. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <div>
+                <h1>SkyCast</h1>
+                <p class="subtitle">Weather Dashboard for Indian &amp; World Cities</p>
+            </div>
+            <form class="search-form" method="get" action="/">
+                <input
+                    type="text"
+                    name="city"
+                    placeholder="Search city (e.g., Jaipur, Paris)..."
+                    value="{{ selected_city }}"
+                    required
+                />
+                <button type="submit">Check Weather</button>
+            </form>
+        </header>
+
+        <section class="city-groups">
+            <div class="city-group">
+                <h2>Indian Cities</h2>
+                <div class="pill-list">
+                    {% for item in india_cities %}
+                        <a
+                            href="/?city={{ item.name }}"
+                            class="pill {% if item.name.lower() == selected_city.lower() %}active{% endif %}"
+                        >
+                            {{ item.name }}
+                        </a>
+                    {% endfor %}
+                </div>
+            </div>
+
+            <div class="city-group">
+                <h2>World Cities</h2>
+                <div class="pill-list">
+                    {% for item in world_cities %}
+                        <a
+                            href="/?city={{ item.name }}"
+                            class="pill {% if item.name.lower() == selected_city.lower() %}active{% endif %}"
+                        >
+                            {{ item.name }}
+                        </a>
+                    {% endfor %}
+                </div>
+            </div>
+        </section>
+
+        {% if error_message %}
+            <div class="alert-error">
+                <strong>Could not load weather:</strong> {{ error_message }}
+            </div>
+        {% endif %}
+
+        {% if weather %}
+            <main class="weather-card">
+                <div class="weather-top">
+                    <div>
+                        <h2>{{ weather.city }}{% if weather.country %}, {{ weather.country }}{% endif %}</h2>
+                        <p class="condition">{{ weather.condition }}</p>
+                    </div>
+                    <div class="temp-box">
+                        <span class="temp-main">{{ "%.1f"|format(weather.temperature_c) }}°C</span>
+                        <span class="badge {% if weather.cached %}badge-cached{% else %}badge-live{% endif %}">
+                            {% if weather.cached %}Cached (10m TTL){% else %}Live{% endif %}
+                        </span>
+                    </div>
+                </div>
+
+                <div class="metrics">
+                    <div class="metric">
+                        <span class="label">Feels Like</span>
+                        <span class="value">{{ "%.1f"|format(weather.feels_like_c) }}°C</span>
+                    </div>
+                    <div class="metric">
+                        <span class="label">Humidity</span>
+                        <span class="value">{{ weather.humidity_percent }}%</span>
+                    </div>
+                    <div class="metric">
+                        <span class="label">Wind Speed</span>
+                        <span class="value">{{ "%.1f"|format(weather.wind_speed_kmh) }} km/h</span>
+                    </div>
+                    <div class="metric">
+                        <span class="label">Coordinates</span>
+                        <span class="value">{{ "%.2f"|format(weather.latitude) }}, {{ "%.2f"|format(weather.longitude) }}</span>
+                    </div>
+                </div>
+
+                {% if weather.forecast %}
+                    <h3 class="forecast-title">5-Day Forecast</h3>
+                    <div class="forecast-grid">
+                        {% for day in weather.forecast %}
+                            <div class="forecast-day">
+                                <div class="f-date">{{ day.date }}</div>
+                                <div class="f-cond">{{ day.condition }}</div>
+                                <div class="f-temps">{{ "%.0f"|format(day.temp_max_c) }}° / {{ "%.0f"|format(day.temp_min_c) }}°</div>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+            </main>
+        {% endif %}
+
+        <section class="panel-grid">
+            <div class="panel">
+                <h3>Add a Favorite City</h3>
+                <form id="add-city-form" class="add-city-form">
+                    <input type="text" id="city-name" placeholder="City name (e.g., Pune)" required />
+                    <input type="text" id="city-country" placeholder="Country (e.g., India)" />
+                    <select id="city-region">
+                        <option value="India">India</option>
+                        <option value="World">World</option>
+                    </select>
+                    <button type="submit">Save City</button>
+                </form>
+                <p id="form-feedback" class="feedback"></p>
+            </div>
+
+            <div class="panel">
+                <h3>Recent Searches</h3>
+                {% if recent_history %}
+                    <ul class="history-list">
+                        {% for entry in recent_history %}
+                            <li>
+                                <a href="/?city={{ entry.city_name }}">{{ entry.city_name }}</a>
+                                — {{ "%.1f"|format(entry.temperature_c) }}°C ({{ entry.condition }})
+                            </li>
+                        {% endfor %}
+                    </ul>
+                {% else %}
+                    <p class="muted">No searches recorded yet.</p>
+                {% endif %}
+            </div>
+        </section>
+    </div>
+
+    <script>
+        const addForm = document.getElementById("add-city-form");
+        const feedback = document.getElementById("form-feedback");
+        addForm.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const name = document.getElementById("city-name").value.trim();
+            const country = document.getElementById("city-country").value.trim();
+            const region = document.getElementById("city-region").value;
+            feedback.textContent = "Saving...";
+            const resp = await fetch("/api/cities", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name, country, region })
+            });
+            if (resp.ok) {
+                window.location.href = "/?city=" + encodeURIComponent(name);
+            } else {
+                const err = await resp.json();
+                feedback.textContent = err.detail || "Could not save city.";
+            }
+        });
+    </script>
+</body>
+</html>
