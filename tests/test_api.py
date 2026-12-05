@@ -1,4 +1,4 @@
-# Tests FastAPI health, Jinja2 dashboard page, SQLite city endpoints, and weather cache.
+# Tests FastAPI health, /docs, city search, coordinate weather, SQLite CRUD, and cache.
 
 from collections.abc import Generator
 from pathlib import Path
@@ -12,7 +12,7 @@ from app.main import app
 from app.models import SavedCity
 from app.schemas import DailyForecast, WeatherData
 from app.services.cache import weather_cache
-from app.services.weather_client import CityNotFoundError, weather_client
+from app.services.weather_client import CityNotFoundError, WeatherTimeoutError, weather_client
 
 
 @pytest.fixture()
@@ -79,6 +79,118 @@ def test_health_endpoint(client: TestClient) -> None:
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_docs_and_openapi_endpoints(client: TestClient) -> None:
+    docs_resp = client.get("/docs")
+    assert docs_resp.status_code == 200
+
+    schema_resp = client.get("/openapi.json")
+    assert schema_resp.status_code == 200
+    paths = schema_resp.json()["paths"]
+    assert "/api/cities/search" in paths
+    assert "/api/weather" in paths
+
+
+def test_search_cities_endpoint(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_search(name: str, count: int = 5) -> list[dict]:
+        assert name == "Pune"
+        assert count == 5
+        return [
+            {
+                "name": "Pune",
+                "country": "India",
+                "latitude": 18.51957,
+                "longitude": 73.85535,
+            }
+        ]
+
+    monkeypatch.setattr(weather_client, "search_cities", fake_search)
+
+    resp = client.get("/api/cities/search", params={"name": "Pune"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["query"] == "Pune"
+    assert body["count"] == 1
+    assert body["results"][0]["name"] == "Pune"
+    assert body["results"][0]["country"] == "India"
+    assert body["results"][0]["latitude"] == 18.51957
+    assert body["results"][0]["longitude"] == 73.85535
+
+    blank_resp = client.get("/api/cities/search", params={"name": "   "})
+    assert blank_resp.status_code == 422
+
+
+def test_weather_by_coords_endpoint(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_count = 0
+
+    async def fake_coords_weather(latitude: float, longitude: float, forecast_days: int = 7) -> dict:
+        nonlocal call_count
+        call_count += 1
+        assert forecast_days == 7
+        return {
+            "latitude": latitude,
+            "longitude": longitude,
+            "timezone": "Asia/Kolkata",
+            "current": {
+                "temperature_c": 26.5,
+                "feels_like_c": 27.0,
+                "humidity_percent": 50,
+                "wind_speed_kmh": 9.8,
+                "weather_code": 0,
+                "condition": "Clear sky",
+                "is_day": True,
+            },
+            "daily_forecast": [
+                {
+                    "date": f"2026-12-0{i}",
+                    "temp_max_c": 30.0,
+                    "temp_min_c": 18.0,
+                    "weather_code": 0,
+                    "condition": "Clear sky",
+                }
+                for i in range(1, 8)
+            ],
+        }
+
+    monkeypatch.setattr(weather_client, "get_weather_by_coords", fake_coords_weather)
+
+    first = client.get("/api/weather", params={"lat": 18.52, "lon": 73.86})
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["cached"] is False
+    assert payload["current"]["temperature_c"] == 26.5
+    assert payload["current"]["wind_speed_kmh"] == 9.8
+    assert payload["current"]["condition"] == "Clear sky"
+    assert len(payload["daily_forecast"]) == 7
+    assert call_count == 1
+
+    second = client.get("/api/weather", params={"lat": 18.52, "lon": 73.86})
+    assert second.status_code == 200
+    assert second.json()["cached"] is True
+    assert call_count == 1
+
+
+def test_weather_by_coords_validation_and_timeout(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert client.get("/api/weather", params={"lat": 120.0, "lon": 73.86}).status_code == 422
+    assert client.get("/api/weather", params={"lat": 18.52}).status_code == 422
+    assert client.get("/api/weather").status_code == 422
+
+    async def fake_timeout(latitude: float, longitude: float, forecast_days: int = 7) -> dict:
+        raise WeatherTimeoutError("Forecast request timed out.")
+
+    monkeypatch.setattr(weather_client, "get_weather_by_coords", fake_timeout)
+    resp = client.get("/api/weather", params={"lat": 18.52, "lon": 73.86})
+    assert resp.status_code == 504
 
 
 def test_cities_crud_flow(client: TestClient) -> None:

@@ -1,4 +1,4 @@
-# Defines REST API endpoints under /api for weather, saved cities, and history.
+# Defines REST API endpoints under /api for city search, weather, saved cities, and history.
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
@@ -6,15 +6,28 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import SavedCity, SearchHistory
-from app.schemas import CityCreate, CityOut, HistoryOut, WeatherData
+from app.schemas import (
+    CityCreate,
+    CityOut,
+    CitySearchResponse,
+    CitySearchResult,
+    CompleteWeatherResponse,
+    HistoryOut,
+    WeatherData,
+)
 from app.services.cache import weather_cache
-from app.services.weather_client import CityNotFoundError, WeatherAPIError, weather_client
+from app.services.weather_client import (
+    CityNotFoundError,
+    WeatherAPIError,
+    WeatherTimeoutError,
+    weather_client,
+)
 
 router = APIRouter(prefix="/api", tags=["api"])
 
 
 async def get_cached_weather(city_name: str, db: Session | None = None) -> WeatherData:
-    """Return cached weather if fresh, otherwise fetch from Open-Meteo and cache it."""
+    """Return cached city weather if fresh, otherwise fetch from Open-Meteo and cache it."""
     cleaned = city_name.strip()
     if not cleaned:
         raise HTTPException(status_code=400, detail="City name cannot be empty.")
@@ -27,6 +40,8 @@ async def get_cached_weather(city_name: str, db: Session | None = None) -> Weath
         fresh = await weather_client.get_weather_for_city(cleaned)
     except CityNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except WeatherTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
     except WeatherAPIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -47,13 +62,72 @@ async def get_cached_weather(city_name: str, db: Session | None = None) -> Weath
     return fresh
 
 
-@router.get("/weather", response_model=WeatherData)
+async def get_cached_weather_by_coords(latitude: float, longitude: float) -> CompleteWeatherResponse:
+    """Return cached coordinate weather if fresh, otherwise fetch 7-day forecast."""
+    cache_key = f"coords:{latitude:.4f},{longitude:.4f}"
+    cached = weather_cache.get(cache_key)
+    if cached is not None:
+        return cached.model_copy(update={"cached": True})
+
+    try:
+        raw_weather = await weather_client.get_weather_by_coords(
+            latitude=latitude,
+            longitude=longitude,
+            forecast_days=7,
+        )
+    except WeatherTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except WeatherAPIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    validated = CompleteWeatherResponse(**raw_weather)
+    weather_cache.set(cache_key, validated)
+    return validated
+
+
+@router.get("/cities/search", response_model=CitySearchResponse)
+async def search_cities(
+    name: str = Query(..., min_length=1, description="City name to search"),
+    count: int = Query(5, ge=1, le=20, description="Maximum number of matching cities"),
+) -> CitySearchResponse:
+    """Search for matching cities using the Open-Meteo geocoding service."""
+    cleaned = name.strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Query parameter 'name' cannot be blank.")
+
+    try:
+        raw_results = await weather_client.search_cities(cleaned, count=count)
+    except WeatherTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except WeatherAPIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    results = [CitySearchResult(**item) for item in raw_results]
+    return CitySearchResponse(query=cleaned, count=len(results), results=results)
+
+
+@router.get("/weather", response_model=CompleteWeatherResponse | WeatherData)
 async def read_weather(
-    city: str = Query(..., min_length=1, description="City name to look up"),
+    lat: float | None = Query(default=None, ge=-90.0, le=90.0, description="Latitude (-90 to 90)"),
+    lon: float | None = Query(default=None, ge=-180.0, le=180.0, description="Longitude (-180 to 180)"),
+    city: str | None = Query(default=None, min_length=1, description="City name to look up"),
     db: Session = Depends(get_db),
-) -> WeatherData:
-    """Fetch current weather and 5-day forecast for a given city."""
-    return await get_cached_weather(city, db=db)
+) -> CompleteWeatherResponse | WeatherData:
+    """Fetch current weather and 7-day forecast by coordinates (lat/lon) or city name."""
+    if lat is not None and lon is not None:
+        return await get_cached_weather_by_coords(lat, lon)
+    if (lat is not None) != (lon is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Both 'lat' and 'lon' query parameters must be provided together.",
+        )
+    if city is not None:
+        return await get_cached_weather(city, db=db)
+
+    raise HTTPException(
+        status_code=422,
+        detail="Provide either 'lat' and 'lon' or 'city' query parameter.",
+    )
 
 
 @router.get("/cities", response_model=list[CityOut])

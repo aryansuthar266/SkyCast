@@ -10,6 +10,35 @@ class HealthResponse(BaseModel):
     status: str
 
 
+class CitySearchResult(BaseModel):
+    """Schema for a single matching city returned by geocoding search."""
+
+    name: str
+    country: str = ""
+    latitude: float
+    longitude: float
+
+
+class CitySearchResponse(BaseModel):
+    """Schema for city search API responses."""
+
+    query: str
+    count: int
+    results: list[CitySearchResult] = Field(default_factory=list)
+
+
+class CurrentWeather(BaseModel):
+    """Schema for current weather conditions at a location."""
+
+    temperature_c: float
+    feels_like_c: float | None = None
+    humidity_percent: int | None = None
+    wind_speed_kmh: float
+    weather_code: int
+    condition: str
+    is_day: bool = True
+
+
 class DailyForecast(BaseModel):
     """Schema for a single day's forecast summary."""
 
@@ -20,8 +49,19 @@ class DailyForecast(BaseModel):
     condition: str
 
 
+class CompleteWeatherResponse(BaseModel):
+    """Schema for coordinate-based weather and 7-day forecast responses."""
+
+    latitude: float
+    longitude: float
+    timezone: str = "auto"
+    cached: bool = False
+    current: CurrentWeather
+    daily_forecast: list[DailyForecast] = Field(default_factory=list)
+
+
 class WeatherData(BaseModel):
-    """Schema for current weather and 5-day forecast of a city."""
+    """Schema for city-based current weather and forecast used by dashboard pages."""
 
     city: str
     country: str

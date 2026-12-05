@@ -1,4 +1,4 @@
-# Entry point that creates the FastAPI application, mounts static files, and registers routes.
+    # Entry point that creates the FastAPI application, mounts static files, and registers routes.
 
 from contextlib import asynccontextmanager
 from pathlib import Path
