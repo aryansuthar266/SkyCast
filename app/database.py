@@ -28,8 +28,7 @@ def get_db() -> Generator[Session, None, None]:
 
 def init_db() -> None:
     """Create all database tables and seed default Indian and world cities if empty."""
-    from app.models import SavedCity  # noqa: F401
-    from app.models import SearchHistory  # noqa: F401
+    from app.models import Favourite, SavedCity, Search, SearchHistory  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
 
