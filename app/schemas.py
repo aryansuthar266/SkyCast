@@ -110,6 +110,46 @@ class CityOut(BaseModel):
     created_at: datetime
 
 
+class FavouriteCreate(BaseModel):
+    """Schema for adding a city to favourites."""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    country: str = Field(default="", max_length=100)
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("City name cannot be empty.")
+        return cleaned
+
+
+class FavouriteOut(BaseModel):
+    """Schema for returning a favourite city from SQLite."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    country: str
+    latitude: float | None
+    longitude: float | None
+    added_at: datetime
+
+
+class SearchOut(BaseModel):
+    """Schema for returning saved search history records."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    query: str
+    searched_at: datetime
+
+
 class HistoryOut(BaseModel):
     """Schema for returning recent weather search history."""
 

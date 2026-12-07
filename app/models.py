@@ -1,4 +1,4 @@
-# Defines SQLAlchemy ORM models for saved cities and weather search history.
+# Defines SQLAlchemy ORM models for saved cities, favourites, and search history.
 
 from datetime import datetime, timezone
 from sqlalchemy import DateTime, Float, Integer, String
@@ -35,4 +35,27 @@ class SearchHistory(Base):
     city_name: Mapped[str] = mapped_column(String(100), nullable=False)
     temperature_c: Mapped[float] = mapped_column(Float, nullable=False)
     condition: Mapped[str] = mapped_column(String(100), nullable=False)
+    searched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class Favourite(Base):
+    """Represents a user's favourite city stored in SQLite."""
+
+    __tablename__ = "favourites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    country: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class Search(Base):
+    """Stores city search queries (capped to the latest 20 records)."""
+
+    __tablename__ = "searches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    query: Mapped[str] = mapped_column(String(200), nullable=False)
     searched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
