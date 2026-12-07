@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import SavedCity
+from app.models import Favourite, SavedCity, Search
 from app.schemas import DailyForecast, WeatherData
 from app.services.cache import weather_cache
 from app.services.weather_client import CityNotFoundError, WeatherTimeoutError, weather_client
@@ -271,3 +271,129 @@ def test_dashboard_html_page(
     assert "SkyCast" in response.text
     assert "Mumbai" in response.text
     assert "Mainly clear" in response.text
+
+
+def test_favourites_crud_and_duplicate_prevention(client: TestClient) -> None:
+    add_resp = client.post(
+        "/api/favourites",
+        json={
+            "name": "Pune",
+            "country": "India",
+            "latitude": 18.51957,
+            "longitude": 73.85535,
+        },
+    )
+    assert add_resp.status_code == 201
+    created = add_resp.json()
+    assert created["name"] == "Pune"
+    assert created["country"] == "India"
+    assert created["latitude"] == 18.51957
+    assert created["longitude"] == 73.85535
+    assert "added_at" in created
+
+    list_resp = client.get("/api/favourites")
+    assert list_resp.status_code == 200
+    favourites = list_resp.json()
+    assert len(favourites) == 1
+    assert favourites[0]["name"] == "Pune"
+
+    dup_resp = client.post(
+        "/api/favourites",
+        json={
+            "name": "pune",
+            "country": "India",
+            "latitude": 18.51957,
+            "longitude": 73.85535,
+        },
+    )
+    assert dup_resp.status_code == 409
+
+    del_resp = client.delete(f"/api/favourites/{created['id']}")
+    assert del_resp.status_code == 200
+    assert del_resp.json() == {"deleted": created["id"]}
+
+    assert client.get("/api/favourites").json() == []
+    assert client.delete(f"/api/favourites/{created['id']}").status_code == 404
+
+
+def test_city_search_saves_and_caps_history_to_latest_20(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_search(name: str, count: int = 5) -> list[dict]:
+        return [
+            {
+                "name": name,
+                "country": "India",
+                "latitude": 18.52,
+                "longitude": 73.86,
+            }
+        ]
+
+    monkeypatch.setattr(weather_client, "search_cities", fake_search)
+
+    for i in range(1, 26):
+        resp = client.get("/api/cities/search", params={"name": f"City{i}"})
+        assert resp.status_code == 200
+
+    history_resp = client.get("/api/history")
+    assert history_resp.status_code == 200
+    history = history_resp.json()
+    assert len(history) == 20
+    assert [item["query"] for item in history] == [f"City{i}" for i in range(25, 5, -1)]
+
+    # Verify the underlying searches table only kept 20 rows (older rows deleted).
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        assert db.query(Search).count() == 20
+        assert db.query(Favourite).count() == 0
+    finally:
+        db_gen.close()
+
+
+def test_sqlite_data_survives_restart(tmp_path: Path) -> None:
+    db_path = tmp_path / "persistent_skycast.db"
+    db_url = f"sqlite:///{db_path}"
+
+    engine_one = create_engine(db_url, connect_args={"check_same_thread": False})
+    SessionOne = sessionmaker(autocommit=False, autoflush=False, bind=engine_one)
+    Base.metadata.create_all(bind=engine_one)
+
+    def override_one() -> Generator[Session, None, None]:
+        db = SessionOne()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_one
+    with TestClient(app) as client_one:
+        resp = client_one.post(
+            "/api/favourites",
+            json={"name": "Jaipur", "country": "India", "latitude": 26.91, "longitude": 75.79},
+        )
+        assert resp.status_code == 201
+    app.dependency_overrides.clear()
+    engine_one.dispose()
+
+    # Simulate application restart with a fresh engine and session factory on the same file.
+    engine_two = create_engine(db_url, connect_args={"check_same_thread": False})
+    SessionTwo = sessionmaker(autocommit=False, autoflush=False, bind=engine_two)
+
+    def override_two() -> Generator[Session, None, None]:
+        db = SessionTwo()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_two
+    try:
+        with TestClient(app) as client_two:
+            favs = client_two.get("/api/favourites").json()
+            assert len(favs) == 1
+            assert favs[0]["name"] == "Jaipur"
+    finally:
+        app.dependency_overrides.clear()
+        engine_two.dispose()
